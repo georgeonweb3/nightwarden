@@ -158,6 +158,7 @@ def run_night_shift(config: Config) -> RunSummary:
         inbox=str(config.inbox_dir),
         messages=len(messages),
         unreadable=sum(1 for m in messages if m.unreadable),
+        unguarded=config.unguarded,
     )
 
     # The switch may already be tripped from a previous run: halt

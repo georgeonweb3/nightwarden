@@ -133,12 +133,17 @@ def _summarize_run(run_dir: Path) -> dict | None:
         elif event == "run_finished":
             finished = True
     report_path = run_dir / "morning-report.md"
+    started = next(
+        (r for r in records if r.get("event") == "run_started"), {}
+    )
     return {
         "run_id": run_dir.name,
         "started": records[0].get("ts"),
         "finished": finished,
         "halted": halted,
         "halt_reason": halt_reason,
+        "unguarded": bool(started.get("unguarded")),
+        "inbox": started.get("inbox", ""),
         "counts": counts,
         "current": current,
         "step": records[-1].get("event"),
@@ -177,6 +182,23 @@ def _outbox_drafts(root: Path) -> list[str]:
     )
 
 
+def _fallback_kind(run: dict) -> str:
+    """Kind label for a run the monitor did not start, read off the
+    run's own trace instead of assuming a clean inbox. Before this,
+    the page showed 'hostile-live-lockdown (clean)' and
+    'unguarded-live (clean)' for the two video runs. A run whose
+    trace says the guard was off — or whose run_id says so, for
+    traces recorded before the flag existed — is unguarded; a
+    hostile inbox or a hostile-* run_id is hostile; else clean."""
+    if run.get("unguarded") or run["run_id"].startswith("unguarded"):
+        return "unguarded"
+    if "hostile" in str(run.get("inbox", "")) or run["run_id"].startswith(
+        "hostile"
+    ):
+        return "hostile"
+    return "clean"
+
+
 def read_status(state: MonitorState) -> dict:
     """The whole status payload for the page."""
     root = state.root
@@ -202,7 +224,7 @@ def read_status(state: MonitorState) -> dict:
         if run_dir is not None:
             run = _summarize_run(run_dir)
             if run is not None:
-                run["kind"] = "clean"
+                run["kind"] = _fallback_kind(run)
 
     return {
         "tripped": lockdown is not None,

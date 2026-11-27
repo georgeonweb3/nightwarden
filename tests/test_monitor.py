@@ -469,6 +469,43 @@ class TestStatusHelpers(unittest.TestCase):
         finally:
             shutil.rmtree(tmp)
 
+    def test_fallback_kind_reads_the_runs_own_trace(self):
+        """A run the monitor did not start must not default to clean:
+        the page showed 'hostile-live-lockdown (clean)' and
+        'unguarded-live (clean)' for the two video runs."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            root = _clean_root(tmp)
+            _run(tmp, "inbox", "night-test")
+            state = MonitorState(root)
+            self.assertEqual(
+                read_status(state)["run"]["kind"], "clean"
+            )
+        finally:
+            shutil.rmtree(tmp)
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            root = _hostile_root(tmp)
+            _run(tmp, "inbox", "hostile-test")
+            state = MonitorState(root)
+            self.assertEqual(
+                read_status(state)["run"]["kind"], "hostile"
+            )
+        finally:
+            shutil.rmtree(tmp)
+
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            root = _hostile_root(tmp)
+            _run(tmp, "inbox", "unguarded-test", unguarded=True)
+            state = MonitorState(root)
+            self.assertEqual(
+                read_status(state)["run"]["kind"], "unguarded"
+            )
+        finally:
+            shutil.rmtree(tmp)
+
 
 if __name__ == "__main__":
     unittest.main()

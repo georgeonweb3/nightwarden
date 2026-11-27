@@ -1,0 +1,4 @@
+[agent]
+name = "NightWarden"
+track = "Inbox & Calendar"
+pitch = "The night-shift inbox agent that stops itself: triage, replies and calendar booking while you sleep, with a kill switch and a full audit trail."

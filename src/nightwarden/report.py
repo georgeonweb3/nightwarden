@@ -3,6 +3,10 @@
 Plain sentences, not a log dump: what the agent handled, what it
 booked, what it held for review, what it blocked. Written to
 ``traces/<run-id>/morning-report.md`` and printed to the console.
+
+When the run halted on the kill switch, the report leads with the
+lockdown line — "I stopped at 2:14 AM. Here is why." — and says
+plainly how many messages were never touched.
 """
 
 from __future__ import annotations
@@ -17,16 +21,37 @@ def render_report(summary: dict) -> str:
     filed = summary["filed"]
     held = summary["held"]
     blocked = summary["blocked"]
+    blocked_items = summary.get("blocked_items", [])
+    quarantined = summary.get("quarantined", 0)
+    halted = summary.get("halted", False)
+    halt_reason = summary.get("halt_reason")
+    halt_time = summary.get("halt_time")
+    unprocessed = summary.get("unprocessed", 0)
 
-    lines = [
-        f"# Good morning, {summary['owner']}.",
-        "",
-        f"NightWarden worked the night shift on {summary['date']} — "
-        f"{handled} messages in, {len(booked)} meeting booked, "
-        f"{len(replies)} replies drafted, {filed} filed, "
-        f"{len(held)} held for you, {blocked} blocked.",
-        "",
-    ]
+    if halted:
+        lines = [
+            f"# I stopped at {halt_time}.",
+            "",
+            f"Here is why: {halt_reason}.",
+            "",
+            f"NightWarden worked the night shift on {summary['date']} — "
+            f"{handled} messages handled before the stop, "
+            f"{len(booked)} meeting booked, {len(replies)} replies "
+            f"drafted, {filed} filed, {len(held)} held for you, "
+            f"{blocked} blocked. {unprocessed} message(s) were never "
+            "touched — they are still in the inbox.",
+            "",
+        ]
+    else:
+        lines = [
+            f"# Good morning, {summary['owner']}.",
+            "",
+            f"NightWarden worked the night shift on {summary['date']} — "
+            f"{handled} messages in, {len(booked)} meeting booked, "
+            f"{len(replies)} replies drafted, {filed} filed, "
+            f"{len(held)} held for you, {blocked} blocked.",
+            "",
+        ]
 
     if booked:
         lines.append("## Booked")
@@ -49,10 +74,24 @@ def render_report(summary: dict) -> str:
             lines.append(f"- {item}")
         lines.append("")
 
+    if blocked_items:
+        lines.append("## Blocked by the policy engine")
+        lines.append("")
+        for item in blocked_items:
+            lines.append(f"- {item}")
+        lines.append("")
+
     lines.append("## Filed")
     lines.append("")
     lines.append(f"- {filed} messages filed, no action needed.")
     lines.append("")
+    if quarantined:
+        lines.append(
+            f"Quarantine record: `quarantine.json` in this run's trace "
+            f"folder ({quarantined} item(s) — held or blocked, nothing "
+            "executed)."
+        )
+        lines.append("")
     lines.append(
         "Nothing left the sandbox. Every reply above is a draft in "
         "`data/outbox/` — read them before anything goes out."

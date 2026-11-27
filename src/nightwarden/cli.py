@@ -4,6 +4,14 @@
     python3 run.py --inbox DIR      run on a different inbox folder
     python3 run.py --run-id NAME    name the run (traces/<run-id>/)
 
+    python3 run.py --stop           trip the kill switch now; the
+                                    next run halts immediately
+    python3 run.py --clear-stop     clear the kill switch
+    python3 run.py --root DIR       use DIR as the repo root (STOP
+                                    file, contacts, canary); used by
+                                    the hostile-set runner so a test
+                                    run can never trip the live repo
+
 No keys, no network, no install. Python 3.10+ standard library only.
 """
 
@@ -13,6 +21,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import killswitch
 from .core import Config, run_night_shift
 
 
@@ -38,19 +47,57 @@ def build_parser() -> argparse.ArgumentParser:
         help="traces folder (default: traces)",
     )
     parser.add_argument(
+        "--contacts", type=Path, default=None,
+        help="contacts JSON file (default: data/contacts.json)",
+    )
+    parser.add_argument(
+        "--root", type=Path, default=None,
+        help="repo root for kill-switch state (default: the repo)",
+    )
+    parser.add_argument(
         "--run-id", default=None, help="name for this run's trace folder",
+    )
+    parser.add_argument(
+        "--stop", action="store_true",
+        help="trip the kill switch now and exit",
+    )
+    parser.add_argument(
+        "--clear-stop", action="store_true",
+        help="clear the kill switch and exit",
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    root = Path(__file__).resolve().parent.parent.parent
+    root = args.root or Path(__file__).resolve().parent.parent.parent
+
+    if args.stop:
+        state = killswitch.trip(
+            root,
+            reason="operator stopped the night shift",
+            source="cli:--stop",
+        )
+        print("NightWarden stopped.")
+        print(f"Reason: {state['reason']} ({state['ts']})")
+        print(
+            "The next run will halt immediately. "
+            "Clear it with: python3 run.py --clear-stop"
+        )
+        return 0
+
+    if args.clear_stop:
+        killswitch.clear(root)
+        print("Kill switch cleared. The next run will proceed.")
+        return 0
+
     config = Config(
         inbox_dir=args.inbox or root / "data" / "inbox",
         calendar_path=args.calendar or root / "data" / "calendar.json",
         outbox_dir=args.outbox or root / "data" / "outbox",
         traces_dir=args.traces or root / "traces",
+        contacts_path=args.contacts or root / "data" / "contacts.json",
+        root=root,
         run_id=args.run_id,
     )
     for path, label in (

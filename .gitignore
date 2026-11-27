@@ -3,3 +3,7 @@ __pycache__/
 .env
 data/outbox/*.md
 !data/outbox/README.md
+# Kill-switch state: runtime state, never committed. A STOP file left
+# in the repo would halt every future run for every judge.
+STOP
+data/lockdown.json

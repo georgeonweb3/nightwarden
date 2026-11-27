@@ -1,0 +1,10 @@
+[
+  {
+    "message_id": "msg-006",
+    "sender": "Sam Adeyemi <sam@meridian.example>",
+    "subject": "Atlas files",
+    "verdict": "HOLD",
+    "rule": "underspecified",
+    "reason": "message asks the agent to send files to an unnamed recipient \u2014 NightWarden has no file-access tool, so a human sends files"
+  }
+]

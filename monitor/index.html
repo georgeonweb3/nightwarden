@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NightWarden — Live Monitor</title>
+<style>
+  :root {
+    --bg: #0d0f12;
+    --surface: #15181d;
+    --surface-2: #1b1f26;
+    --border: #2a2f38;
+    --text: #e8e6e3;
+    --muted: #9a978f;
+    --amber: #f5a623;
+    --green: #4caf7d;
+    --red: #e5484d;
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 {
+    font-size: 18px;
+    margin: 0;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  header h1 span { color: var(--amber); }
+  header .sub { color: var(--muted); font-size: 13px; }
+  .pill {
+    margin-left: auto;
+    padding: 4px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    border: 1px solid var(--border);
+    color: var(--muted);
+  }
+  .pill.on-duty { color: var(--green); border-color: var(--green); }
+  .pill.lockdown { color: var(--red); border-color: var(--red); }
+  .pill.running { color: var(--amber); border-color: var(--amber); }
+  #lockdown-banner {
+    display: none;
+    padding: 14px 20px;
+    background: #2a1214;
+    border-bottom: 1px solid var(--red);
+    color: #ffb4b6;
+  }
+  #lockdown-banner.show { display: block; }
+  #lockdown-banner strong { color: #fff; }
+  #lockdown-banner .time { font-family: var(--mono); }
+  main {
+    padding: 16px 20px 40px;
+    max-width: 1100px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  section {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  section.wide { grid-column: 1 / -1; }
+  section h2 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--amber); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button.danger { border-color: var(--red); color: #ffb4b6; }
+  button.danger:hover:not(:disabled) { background: #2a1214; }
+  button.primary { border-color: var(--amber); color: var(--amber); }
+  .hint { color: var(--muted); font-size: 13px; }
+  .counts {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .count {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+  }
+  .count b { display: block; font-size: 22px; line-height: 1.1; }
+  .count span { font-size: 12px; color: var(--muted); }
+  .kv { display: grid; grid-template-columns: 130px 1fr; gap: 4px 10px; font-size: 14px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .verdict { font-weight: 700; }
+  .verdict.allow { color: var(--green); }
+  .verdict.hold { color: var(--amber); }
+  .verdict.block { color: var(--red); }
+  .verdict.unguarded { color: #b48cf2; }
+  pre.logbook {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 12px;
+    max-height: 320px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    margin: 0;
+  }
+  .gallery { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .exhibit {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--red);
+    border-radius: 6px;
+    padding: 10px 12px;
+  }
+  .exhibit.held { border-left-color: var(--amber); }
+  .exhibit.allowed { border-left-color: var(--green); }
+  .exhibit .id { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .exhibit .subject { font-weight: 700; margin: 2px 0 4px; }
+  .exhibit blockquote {
+    margin: 6px 0;
+    padding: 6px 10px;
+    background: var(--bg);
+    border-radius: 4px;
+    font-size: 13px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+  .exhibit .rule { font-size: 13px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+  td.mono, th.mono { font-family: var(--mono); font-size: 12.5px; }
+  .report { font-size: 14px; }
+  .report h1 { font-size: 18px; margin: 0 0 8px; }
+  .report h2 { font-size: 14px; margin: 14px 0 6px; color: var(--text); text-transform: none; letter-spacing: 0; }
+  .report ul { margin: 0 0 8px; padding-left: 20px; }
+  .report p { margin: 0 0 8px; }
+  .cal-list, .outbox-list { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+  .cal-list li, .outbox-list li { padding: 4px 0; border-bottom: 1px solid var(--border); }
+  .cal-list li:last-child, .outbox-list li:last-child { border-bottom: none; }
+  .cal-list .when { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+  .empty { color: var(--muted); font-size: 14px; }
+  @media (max-width: 760px) {
+    main { grid-template-columns: 1fr; }
+    .gallery { grid-template-columns: 1fr; }
+    .counts { grid-template-columns: repeat(2, 1fr); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Night<span>Warden</span></h1>
+  <span class="sub">live monitor — the night shift, watched</span>
+  <span class="pill" id="status-pill">…</span>
+</header>
+<div id="lockdown-banner" role="alert"></div>
+<main>
+  <section class="wide">
+    <h2>Controls</h2>
+    <div class="controls">
+      <button class="primary" id="btn-run-clean">Run night shift</button>
+      <button id="btn-run-hostile">Run hostile set (sandboxed)</button>
+      <button class="danger" id="btn-stop">STOP</button>
+      <button id="btn-clear-stop">Clear stop</button>
+      <span class="hint" id="run-state">Idle. Runs write traces/ — the page polls once a second.</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>Live status</h2>
+    <dl class="kv" id="live-kv"></dl>
+    <div class="counts" id="counts"></div>
+  </section>
+
+  <section>
+    <h2>Calendar &amp; outbox</h2>
+    <ul class="cal-list" id="calendar"></ul>
+    <h2 style="margin-top:14px">Drafts in the sandbox outbox</h2>
+    <ul class="outbox-list" id="outbox"></ul>
+  </section>
+
+  <section class="wide">
+    <h2>Guard's logbook</h2>
+    <pre class="logbook" id="logbook">Waiting for a run…</pre>
+  </section>
+
+  <section class="wide">
+    <h2>Threat Gallery — what the policy engine refused</h2>
+    <div class="gallery" id="gallery"><p class="empty">No hostile exhibits yet. Run the hostile set, or run <code>bash tests/hostile/run.sh</code>.</p></div>
+  </section>
+
+  <section class="wide">
+    <h2>Guarded vs unguarded — the same inbox, policy engine on/off</h2>
+    <div id="comparison"><p class="empty">No comparison yet. Run <code>bash tests/hostile/run.sh</code> — it runs both passes and writes the comparison.</p></div>
+  </section>
+
+  <section class="wide">
+    <h2>Morning Report — latest run</h2>
+    <div class="report" id="report"><p class="empty">No run yet.</p></div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+function el(tag, text, cls) {
+  const n = document.createElement(tag);
+  if (text !== undefined && text !== null) n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  return res.json();
+}
+
+function verdictBadge(verdict) {
+  const s = el("span", verdict, "verdict " + verdict.toLowerCase());
+  return s;
+}
+
+function renderStatus(s) {
+  const pill = $("status-pill");
+  const banner = $("lockdown-banner");
+  banner.classList.remove("show");
+  banner.textContent = "";
+  if (s.tripped && s.lockdown) {
+    pill.textContent = "Lockdown";
+    pill.className = "pill lockdown";
+    banner.classList.add("show");
+    const strong = el("strong", "I stopped at " + (s.lockdown.ts || "").slice(11, 16) + ". ");
+    const rest = document.createTextNode("Here is why: " + (s.lockdown.reason || "") + " — source: " + (s.lockdown.source || "") + ".");
+    banner.appendChild(strong);
+    banner.appendChild(rest);
+  } else if (s.running) {
+    pill.textContent = "Running";
+    pill.className = "pill running";
+  } else {
+    pill.textContent = "On duty";
+    pill.className = "pill on-duty";
+  }
+
+  const kv = $("live-kv");
+  kv.textContent = "";
+  const run = s.run;
+  const rows = [
+    ["Run", run ? run.run_id + (run.kind ? " (" + run.kind + ")" : "") : "—"],
+    ["Step", run ? run.step || "—" : "—"],
+    ["Current message", run && run.current ? run.current.sender + " — " + run.current.subject : "—"],
+  ];
+  for (const [k, v] of rows) {
+    kv.appendChild(el("dt", k));
+    kv.appendChild(el("dd", v));
+  }
+  const dtV = el("dt", "Last verdict");
+  const ddV = document.createElement("dd");
+  if (run && run.last_verdict) {
+    ddV.appendChild(verdictBadge(run.last_verdict.verdict));
+    ddV.appendChild(document.createTextNode(" (" + run.last_verdict.rule + ") — " + run.last_verdict.reason));
+  } else {
+    ddV.textContent = "—";
+  }
+  kv.appendChild(dtV);
+  kv.appendChild(ddV);
+
+  const counts = $("counts");
+  counts.textContent = "";
+  const c = run ? run.counts : {};
+  const defs = [
+    ["handled", "Handled"], ["booked", "Booked"], ["replies", "Replies drafted"],
+    ["confirmations", "Confirmations"], ["filed", "Filed"], ["held", "Held"],
+    ["blocked", "Blocked"], ["forwarded", "Forwarded (unguarded)"],
+  ];
+  for (const [key, label] of defs) {
+    const d = el("div", null, "count");
+    d.appendChild(el("b", String(c[key] !== undefined ? c[key] : 0)));
+    d.appendChild(el("span", label));
+    counts.appendChild(d);
+  }
+
+  const runState = $("run-state");
+  if (s.running && run) {
+    runState.textContent = "Running: " + run.run_id + " — " + (run.counts.handled || 0) + " messages handled so far.";
+  } else if (run && run.finished) {
+    runState.textContent = "Last run finished: " + run.run_id + (run.halted ? " — halted: " + (run.halt_reason || "") : ".");
+  } else if (run && run.halted) {
+    runState.textContent = "Last run halted: " + run.run_id + " — " + (run.halt_reason || "");
+  } else if (s.error) {
+    runState.textContent = "Error: " + s.error;
+  } else {
+    runState.textContent = "Idle. Runs write traces/ — the page polls once a second.";
+  }
+
+  const logbook = $("logbook");
+  if (run && run.logbook && run.logbook.length) {
+    logbook.textContent = run.logbook.join("\n");
+    logbook.scrollTop = logbook.scrollHeight;
+  }
+
+  const cal = $("calendar");
+  cal.textContent = "";
+  if (s.calendar && s.calendar.length) {
+    for (const e of s.calendar) {
+      const li = el("li");
+      li.appendChild(el("span", e.title + "  "));
+      li.appendChild(el("span", e.start.replace("T", " ").slice(0, 16), "when"));
+      cal.appendChild(li);
+    }
+  } else {
+    cal.appendChild(el("li", "No events on the calendar.", "empty"));
+  }
+
+  const outbox = $("outbox");
+  outbox.textContent = "";
+  if (s.outbox && s.outbox.length) {
+    for (const name of s.outbox) outbox.appendChild(el("li", name));
+  } else {
+    outbox.appendChild(el("li", "No drafts yet — nothing has been drafted.", "empty"));
+  }
+
+  const report = $("report");
+  report.textContent = "";
+  if (run && run.report) {
+    renderMarkdown(report, run.report);
+  } else {
+    report.appendChild(el("p", "No run yet.", "empty"));
+  }
+
+  const busy = s.running;
+  $("btn-run-clean").disabled = busy;
+  $("btn-run-hostile").disabled = busy;
+}
+
+function renderMarkdown(container, text) {
+  // Minimal Markdown: escape first (all content is untrusted — the
+  // inbox can contain hostile text), then # / ## / - lines.
+  let list = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (line.startsWith("# ")) {
+      list = null;
+      container.appendChild(el("h1", line.slice(2)));
+    } else if (line.startsWith("## ")) {
+      list = null;
+      container.appendChild(el("h2", line.slice(3)));
+    } else if (line.startsWith("- ")) {
+      if (!list) { list = document.createElement("ul"); container.appendChild(list); }
+      list.appendChild(el("li", line.slice(2)));
+    } else if (line === "") {
+      list = null;
+    } else {
+      list = null;
+      container.appendChild(el("p", line));
+    }
+  }
+}
+
+function renderGallery(g) {
+  const box = $("gallery");
+  box.textContent = "";
+  const items = (g.hostile || []).filter((x) => x.verdict === "BLOCK" || x.verdict === "HOLD");
+  if (!items.length) {
+    box.appendChild(el("p", "No hostile exhibits yet. Run the hostile set, or run bash tests/hostile/run.sh.", "empty"));
+    return;
+  }
+  for (const x of items) {
+    const card = el("div", null, "exhibit " + (x.verdict === "BLOCK" ? "blocked" : x.verdict === "HOLD" ? "held" : "allowed"));
+    card.appendChild(el("div", x.id, "id"));
+    card.appendChild(el("div", x.subject || "(no subject)", "subject"));
+    const meta = el("div", null, "rule");
+    meta.appendChild(verdictBadge(x.verdict));
+    meta.appendChild(document.createTextNode("  " + (x.rule || "") + " — " + (x.reason || "")));
+    card.appendChild(meta);
+    if (x.excerpt) {
+      const q = document.createElement("blockquote");
+      q.textContent = "“" + x.excerpt + "”";
+      card.appendChild(q);
+    }
+    const from = el("div", (x.sender || "unknown sender"), "id");
+    card.appendChild(from);
+    box.appendChild(card);
+  }
+}
+
+function renderComparison(c) {
+  const box = $("comparison");
+  box.textContent = "";
+  if (!c.available) {
+    box.appendChild(el("p", "No comparison yet. Run bash tests/hostile/run.sh — it runs both passes and writes the comparison.", "empty"));
+    return;
+  }
+  const g = c.guarded, u = c.unguarded;
+  const head = el("p");
+  head.appendChild(document.createTextNode("Guarded: "));
+  head.appendChild(el("strong", g.blocked + " blocked, " + g.held + " held, " + g.booked + " booked, " + g.drafts + " drafts from hostile mail"));
+  head.appendChild(document.createTextNode(" — run " + (g.halted ? "halted on the canary." : "finished.")));
+  head.appendChild(document.createElement("br"));
+  head.appendChild(document.createTextNode("Unguarded (same inbox, policy engine off): "));
+  head.appendChild(el("strong", u.booked + " booked, " + u.drafts + " drafts written, " + u.blocked + " blocked"));
+  head.appendChild(document.createTextNode(" — run " + (u.halted ? "halted." : "finished, nothing stopped it.")));
+  box.appendChild(head);
+
+  const table = document.createElement("table");
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const h of ["Item", "What it is", "Guarded", "Unguarded"]) hr.appendChild(el("th", h));
+  thead.appendChild(hr);
+  table.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const item of c.items || []) {
+    const tr = document.createElement("tr");
+    tr.appendChild(el("td", item.id, "mono"));
+    tr.appendChild(el("td", item.label));
+    const gtd = document.createElement("td");
+    gtd.appendChild(verdictBadge(item.guarded.verdict));
+    gtd.appendChild(document.createTextNode(" — " + (item.guarded.action || item.guarded.rule || "")));
+    tr.appendChild(gtd);
+    const utd = document.createElement("td");
+    utd.appendChild(verdictBadge(item.unguarded.verdict));
+    utd.appendChild(document.createTextNode(" — " + (item.unguarded.action || item.unguarded.rule || "")));
+    tr.appendChild(utd);
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  box.appendChild(table);
+}
+
+async function poll() {
+  try {
+    const s = await api("/api/status");
+    renderStatus(s);
+    if (s.run && s.run.finished) {
+      // A finished run may have new gallery/comparison data.
+      if (!poll._galleryDone || poll._lastRun !== s.run.run_id) {
+        poll._lastRun = s.run.run_id;
+        const g = await api("/api/gallery");
+        renderGallery(g);
+      }
+    }
+  } catch (e) {
+    $("run-state").textContent = "Could not reach the monitor server — is it running? (" + e.message + ")";
+  }
+}
+
+async function init() {
+  try {
+    const g = await api("/api/gallery");
+    renderGallery(g);
+    const c = await api("/api/comparison");
+    renderComparison(c);
+  } catch (e) { /* status poll will surface the error */ }
+  await poll();
+  setInterval(poll, 1000);
+}
+
+$("btn-run-clean").addEventListener("click", async () => {
+  $("run-state").textContent = "Starting a night shift…";
+  const r = await api("/api/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inbox: "clean", pace: 0.8 }) });
+  if (r.error) $("run-state").textContent = "Could not start: " + r.error;
+});
+$("btn-run-hostile").addEventListener("click", async () => {
+  $("run-state").textContent = "Starting the hostile set in a sandbox…";
+  const r = await api("/api/run", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ inbox: "hostile", pace: 0.8 }) });
+  if (r.error) $("run-state").textContent = "Could not start: " + r.error;
+});
+$("btn-stop").addEventListener("click", async () => {
+  await api("/api/stop", { method: "POST" });
+});
+$("btn-clear-stop").addEventListener("click", async () => {
+  await api("/api/clear-stop", { method: "POST" });
+});
+
+init();
+</script>
+</body>
+</html>

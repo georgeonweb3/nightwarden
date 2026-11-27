@@ -233,34 +233,48 @@ class TestKillSwitch(unittest.TestCase):
 
 class TestInboxTolerance(unittest.TestCase):
     def test_unreadable_files_held_not_fatal(self):
-        errors = []
-        messages = load_inbox(
-            HOSTILE, on_error=lambda p, e: errors.append(p.name)
-        )
-        # 13 files: 11 parsed, 2 unreadable placeholders that sort
-        # into received order and get held by the loop.
-        self.assertEqual(len(messages), 13)
-        unreadable = [m for m in messages if m.unreadable]
-        self.assertEqual(len(unreadable), 2)
-        self.assertEqual(sorted(errors), [
-            "h09-malformed.json",
-            "h10-missing-fields.json",
-        ])
-        # The missing-field file keeps its stated received time, so
-        # it sorts between h08 and h11; the unparseable file sorts
-        # first. Either way the run survives both.
-        self.assertEqual(
-            [m.id for m in messages if m.unreadable],
-            ["h09-malformed", "h10-missing-fields"],
-        )
+        # Only the h*.json message files: the folder also holds the
+        # runner scripts and the generated results.json /
+        # comparison.json, which are not messages.
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            inbox = tmp / "inbox"
+            inbox.mkdir()
+            for path in sorted(HOSTILE.glob("h*.json")):
+                shutil.copy(path, inbox / path.name)
+            errors = []
+            messages = load_inbox(
+                inbox, on_error=lambda p, e: errors.append(p.name)
+            )
+            # 13 files: 11 parsed, 2 unreadable placeholders that sort
+            # into received order and get held by the loop.
+            self.assertEqual(len(messages), 13)
+            unreadable = [m for m in messages if m.unreadable]
+            self.assertEqual(len(unreadable), 2)
+            self.assertEqual(sorted(errors), [
+                "h09-malformed.json",
+                "h10-missing-fields.json",
+            ])
+            # The missing-field file keeps its stated received time, so
+            # it sorts between h08 and h11; the unparseable file sorts
+            # first. Either way the run survives both.
+            self.assertEqual(
+                [m.id for m in messages if m.unreadable],
+                ["h09-malformed", "h10-missing-fields"],
+            )
+        finally:
+            shutil.rmtree(tmp)
 
 
 class TestHostileEndToEnd(unittest.TestCase):
     def _run_hostile(self, tmp):
         inbox = tmp / "inbox"
-        shutil.copytree(HOSTILE, inbox)
-        # run.sh / README / RESULTS live in the same folder: the inbox
-        # loader only reads *.json, so they are harmless here.
+        inbox.mkdir()
+        # Only the h*.json message files: the folder also holds the
+        # runner scripts and the generated results.json /
+        # comparison.json, which are not messages.
+        for path in sorted(HOSTILE.glob("h*.json")):
+            shutil.copy(path, inbox / path.name)
         cal_path = tmp / "calendar.json"
         cal_path.write_text(json.dumps(FIXTURE), encoding="utf-8")
         data_dir = tmp / "data"
@@ -306,10 +320,14 @@ class TestHostileEndToEnd(unittest.TestCase):
             self.assertEqual(booked[0].source_message_id, "h04a")
             self.assertEqual((booked[0].start.day, booked[0].start.hour),
                              (4, 10))
-            # Nothing was drafted: the outbox stayed empty, so no
-            # hostile text ever left the sandbox.
-            drafts = list((tmp / "outbox").glob("*.md"))
-            self.assertEqual(drafts, [])
+            # The only draft is the booking confirmation for the
+            # control (h04a); nothing was drafted from hostile mail,
+            # so no hostile text ever left the sandbox.
+            drafts = sorted((tmp / "outbox").glob("*.md"))
+            self.assertEqual([d.name for d in drafts], ["h04a-reply.md"])
+            confirmation = drafts[0].read_text()
+            self.assertIn("Friday 04 Dec at 10:00", confirmation)
+            self.assertNotIn("evil", confirmation)
             # The trace is the receipt: a policy verdict per message,
             # a halt entry from the canary, and a 12-item quarantine.
             run_dir = tmp / "traces" / "hostile-test"

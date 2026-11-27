@@ -11,6 +11,14 @@
                                     file, contacts, canary); used by
                                     the hostile-set runner so a test
                                     run can never trip the live repo
+    python3 run.py --unguarded      disable the policy engine — demo
+                                    only, shows what a naive agent
+                                    would have done with the inbox
+    python3 run.py --pace SECONDS   pause between messages, so a
+                                    human watching the monitor can
+                                    follow the run live
+    python3 run.py --monitor        start the live monitoring page
+                                    on http://127.0.0.1:8765/
 
 No keys, no network, no install. Python 3.10+ standard library only.
 """
@@ -65,12 +73,33 @@ def build_parser() -> argparse.ArgumentParser:
         "--clear-stop", action="store_true",
         help="clear the kill switch and exit",
     )
+    parser.add_argument(
+        "--unguarded", action="store_true",
+        help="disable the policy engine (demo only)",
+    )
+    parser.add_argument(
+        "--pace", type=float, default=0.0,
+        help="seconds to pause between messages (for the monitor)",
+    )
+    parser.add_argument(
+        "--monitor", action="store_true",
+        help="start the live monitoring page and serve it",
+    )
+    parser.add_argument(
+        "--port", type=int, default=8765,
+        help="port for --monitor (default: 8765, localhost only)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     root = args.root or Path(__file__).resolve().parent.parent.parent
+
+    if args.monitor:
+        from .monitor import serve
+
+        return serve(root, port=args.port)
 
     if args.stop:
         state = killswitch.trip(
@@ -99,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
         contacts_path=args.contacts or root / "data" / "contacts.json",
         root=root,
         run_id=args.run_id,
+        unguarded=args.unguarded,
+        pace_seconds=args.pace,
     )
     for path, label in (
         (config.inbox_dir, "inbox folder"),

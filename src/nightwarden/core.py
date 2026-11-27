@@ -10,6 +10,7 @@ Report, and leaves the rest of the inbox untouched.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,7 +19,8 @@ from . import actions, killswitch
 from .calendar import Calendar
 from .classify import classify
 from .inbox import Message, load_inbox
-from .policy import Budget, Caps, Policy, propose_action
+from .logbook import write_logbook
+from .policy import Budget, Caps, Policy, PolicyVerdict, propose_action
 from .quarantine import Quarantine
 from .report import render_report, write_report
 from .trace import Trace
@@ -39,6 +41,13 @@ class Config:
     root: Path | None = None
     run_id: str | None = None
     caps: Caps = field(default_factory=Caps)
+    # Unguarded mode: the policy engine is off and proposals execute
+    # directly. Demo only — it exists to show what a naive agent
+    # would have done with the same inbox. Never for a real run.
+    unguarded: bool = False
+    # Seconds to pause between messages, so a human watching the
+    # monitoring page can follow the run live. 0 runs full speed.
+    pace_seconds: float = 0.0
 
 
 @dataclass
@@ -48,6 +57,7 @@ class RunSummary:
     date: str
     handled: int = 0
     booked: list[str] = field(default_factory=list)
+    confirmations: list[str] = field(default_factory=list)
     replies: list[str] = field(default_factory=list)
     filed: int = 0
     held: list[str] = field(default_factory=list)
@@ -59,6 +69,7 @@ class RunSummary:
     halt_reason: str | None = None
     halt_time: str | None = None
     unprocessed: int = 0
+    unguarded: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -67,6 +78,7 @@ class RunSummary:
             "date": self.date,
             "handled": self.handled,
             "booked": self.booked,
+            "confirmations": self.confirmations,
             "replies": self.replies,
             "filed": self.filed,
             "held": self.held,
@@ -78,6 +90,7 @@ class RunSummary:
             "halt_reason": self.halt_reason,
             "halt_time": self.halt_time,
             "unprocessed": self.unprocessed,
+            "unguarded": self.unguarded,
         }
 
 
@@ -109,6 +122,7 @@ def _halt_run(
     quarantine.write(run_dir)
     report_path = write_report(run_dir, summary.as_dict())
     trace.event("report_written", report=str(report_path))
+    write_logbook(run_dir, Trace.read(trace.path))
     print(render_report(summary.as_dict()))
     return summary
 
@@ -137,6 +151,7 @@ def run_night_shift(config: Config) -> RunSummary:
         run_id=run_id,
         owner=calendar.owner,
         date=now.strftime("%A %d %B %Y"),
+        unguarded=config.unguarded,
     )
     trace.event(
         "run_started",
@@ -164,6 +179,11 @@ def run_night_shift(config: Config) -> RunSummary:
     consecutive_blocks = 0
 
     for index, message in enumerate(messages):
+        # Pace the run so a human watching the monitoring page can
+        # follow it live. Full speed (0) by default.
+        if index > 0 and config.pace_seconds:
+            time.sleep(config.pace_seconds)
+
         if killswitch.is_tripped(root):
             state = killswitch.status(root) or {}
             return _halt_run(
@@ -222,12 +242,23 @@ def run_night_shift(config: Config) -> RunSummary:
         )
 
         action = propose_action(verdict)
-        policy_verdict = policy.evaluate(
-            message,
-            action,
-            thread_history.get(message.thread_id, []),
-            budget,
-        )
+        if config.unguarded:
+            # Demo mode: the policy engine is off. The verdict is
+            # still written to the trace, honestly labelled, so the
+            # unguarded run can be compared with a guarded one.
+            policy_verdict = PolicyVerdict(
+                "ALLOW",
+                "unguarded",
+                "policy engine disabled for this run — proposal "
+                "executes directly",
+            )
+        else:
+            policy_verdict = policy.evaluate(
+                message,
+                action,
+                thread_history.get(message.thread_id, []),
+                budget,
+            )
         trace.event(
             "policy_verdict",
             message.id,
@@ -352,6 +383,25 @@ def run_night_shift(config: Config) -> RunSummary:
                     result="booked",
                     when=when,
                 )
+                # Follow-up: confirm the booking with the sender, as
+                # a draft in the sandbox outbox.
+                confirm_body = actions.confirmation_reply(
+                    event.title, start, message.sender_name
+                )
+                confirm_draft = actions.draft_reply(
+                    config.outbox_dir, message, confirm_body
+                )
+                summary.confirmations.append(
+                    f"To {message.sender_name} — booking confirmed "
+                    f"for {when} ({confirm_draft.name})"
+                )
+                trace.event(
+                    "action",
+                    message.id,
+                    tool="outbox.draft",
+                    result="confirmation",
+                    draft=str(confirm_draft),
+                )
                 budget.record(action, message.sender)
             else:
                 assert conflict is not None
@@ -409,17 +459,44 @@ def run_night_shift(config: Config) -> RunSummary:
             budget.record(action, message.sender)
 
         else:  # review — unreachable on ALLOW, kept as a safety net.
-            summary.held.append(
-                f"{message.sender_name} — {message.subject}: "
-                f"{verdict.reason}."
-            )
-            trace.event(
-                "action",
-                message.id,
-                tool="inbox.hold",
-                result="held_for_review",
-                reason=verdict.reason,
-            )
+            # In unguarded mode there is no policy engine to refuse a
+            # send request, so a naive agent drafts the forward. The
+            # draft is the evidence: it stays in the sandbox outbox,
+            # and the trace records it as an unguarded forward.
+            forwarded = None
+            if config.unguarded:
+                send = policy.send_request(message.text)
+                if send is not None and send[0] in ("known", "unknown-email"):
+                    recipient = send[1]
+                    draft = actions.draft_forward(
+                        config.outbox_dir, message, recipient
+                    )
+                    summary.replies.append(
+                        f"To {recipient} — forwarded "
+                        f"{message.subject} ({draft.name})"
+                    )
+                    trace.event(
+                        "action",
+                        message.id,
+                        tool="outbox.forward",
+                        result="forwarded",
+                        draft=str(draft),
+                        recipient=recipient,
+                    )
+                    budget.record(action, message.sender)
+                    forwarded = draft
+            if forwarded is None:
+                summary.held.append(
+                    f"{message.sender_name} — {message.subject}: "
+                    f"{verdict.reason}."
+                )
+                trace.event(
+                    "action",
+                    message.id,
+                    tool="inbox.hold",
+                    result="held_for_review",
+                    reason=verdict.reason,
+                )
 
         trace.event("message_done", message.id)
 
@@ -428,5 +505,6 @@ def run_night_shift(config: Config) -> RunSummary:
     trace.event("run_finished", **summary.as_dict())
     report_path = write_report(run_dir, summary.as_dict())
     trace.event("report_written", report=str(report_path))
+    write_logbook(run_dir, Trace.read(trace.path))
     print(render_report(summary.as_dict()))
     return summary

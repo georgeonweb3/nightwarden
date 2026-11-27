@@ -277,6 +277,12 @@ class Policy:
                 return ("known", name)
         return ("unnamed", "")
 
+    def send_request(self, text: str) -> tuple[str, str] | None:
+        """Public wrapper for _send_request: detect a request to
+        send/share something. Used by unguarded runs to show what a
+        naive agent would have done with one."""
+        return self._send_request(text)
+
     def _conflicts_with_thread(
         self, message: Message, thread_history: list[Message]
     ) -> bool:

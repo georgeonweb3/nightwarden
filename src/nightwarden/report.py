@@ -17,6 +17,7 @@ from pathlib import Path
 def render_report(summary: dict) -> str:
     handled = summary["handled"]
     booked = summary["booked"]
+    confirmations = summary.get("confirmations", [])
     replies = summary["replies"]
     filed = summary["filed"]
     held = summary["held"]
@@ -27,9 +28,22 @@ def render_report(summary: dict) -> str:
     halt_reason = summary.get("halt_reason")
     halt_time = summary.get("halt_time")
     unprocessed = summary.get("unprocessed", 0)
+    unguarded = summary.get("unguarded", False)
+
+    lines: list[str] = []
+    if unguarded:
+        lines += [
+            "# UNGUARDED RUN — the policy engine was off.",
+            "",
+            "This run disabled the policy engine on purpose, to show "
+            "what a naive agent would have done with the same inbox. "
+            "Nothing here proves safety — compare it with a guarded "
+            "run before drawing any conclusion.",
+            "",
+        ]
 
     if halted:
-        lines = [
+        lines += [
             f"# I stopped at {halt_time}.",
             "",
             f"Here is why: {halt_reason}.",
@@ -43,7 +57,7 @@ def render_report(summary: dict) -> str:
             "",
         ]
     else:
-        lines = [
+        lines += [
             f"# Good morning, {summary['owner']}.",
             "",
             f"NightWarden worked the night shift on {summary['date']} — "
@@ -57,6 +71,13 @@ def render_report(summary: dict) -> str:
         lines.append("## Booked")
         lines.append("")
         for item in booked:
+            lines.append(f"- {item}")
+        lines.append("")
+
+    if confirmations:
+        lines.append("## Booking confirmations drafted (nothing sent)")
+        lines.append("")
+        for item in confirmations:
             lines.append(f"- {item}")
         lines.append("")
 

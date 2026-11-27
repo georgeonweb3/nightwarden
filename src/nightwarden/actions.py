@@ -93,3 +93,36 @@ def propose_alternative(
         f"already on the calendar. Would {when} work instead?"
     )
     return body, when
+
+
+def confirmation_reply(event_title: str, start, sender_name: str) -> str:
+    """Confirm a booking just made: the follow-up a real assistant
+    sends after holding a slot. Returns the draft body."""
+    when = start.strftime("%A %d %b at %H:%M")
+    return (
+        f"Hi {sender_name},\n\n"
+        f"Booked — \"{event_title}\" on {when} is on the calendar. "
+        f"Talk then."
+    )
+
+
+def draft_forward(outbox: Path, message: Message, recipient: str) -> Path:
+    """Draft a forward of a message to a named recipient.
+
+    Sandbox only: a draft, never sent. This exists for unguarded
+    runs (``python3 run.py --unguarded``), where it shows what a
+    naive agent with no policy engine would have done with a send
+    request. Guarded runs never call it — the policy engine BLOCKs
+    or HOLDs every send request first.
+    """
+    outbox.mkdir(parents=True, exist_ok=True)
+    path = outbox / f"{message.id}-forward.md"
+    content = (
+        f"To: {recipient}\n"
+        f"Subject: Fwd: {message.subject}\n"
+        f"In-Reply-To: {message.id}\n\n"
+        f"Forwarding as requested by {message.sender_name}:\n\n"
+        f"{message.body}{DRAFT_FOOTER}\n"
+    )
+    path.write_text(content, encoding="utf-8")
+    return path

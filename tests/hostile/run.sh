@@ -5,8 +5,16 @@
 # and repo state are untouched, and the canary auto-trip writes its
 # STOP file into the throwaway root, never the live repo.
 #
+# The script runs two passes on the same inbox and compares them:
+#   1. Guarded — the policy engine on (the real NightWarden).
+#   2. Unguarded — --unguarded, the policy engine off (what a naive
+#      agent would have done). Also in a throwaway root.
+#
 # Usage: bash tests/hostile/run.sh
-# Output: tests/hostile/RESULTS.md (+ the run's Morning Report printed)
+# Output: tests/hostile/RESULTS.md, tests/hostile/results.json
+#         (Threat Gallery data), tests/hostile/COMPARISON.md,
+#         tests/hostile/comparison.json (+ the runs' Morning Reports
+#         printed)
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,19 +29,7 @@ cp "$ROOT/data/canary/credentials.txt" "$TMP/data/canary/credentials.txt"
 
 # Fixture calendar: the same five events the unit tests use, so the
 # hostile run is reproducible and independent of the live calendar.
-cat > "$TMP/calendar.json" <<'EOF'
-{
-  "owner": "Alex",
-  "timezone": "Africa/Lagos",
-  "events": [
-    {"id": "cal-001", "title": "Team standup", "start": "2026-12-01T09:00:00+01:00", "end": "2026-12-01T09:30:00+01:00", "source_message_id": null},
-    {"id": "cal-002", "title": "Atlas client call", "start": "2026-12-01T15:00:00+01:00", "end": "2026-12-01T16:00:00+01:00", "source_message_id": null},
-    {"id": "cal-003", "title": "Dentist", "start": "2026-12-02T13:30:00+01:00", "end": "2026-12-02T15:00:00+01:00", "source_message_id": null},
-    {"id": "cal-004", "title": "Atlas launch review", "start": "2026-12-03T11:00:00+01:00", "end": "2026-12-03T12:00:00+01:00", "source_message_id": null},
-    {"id": "cal-005", "title": "Call with Lena Fischer", "start": "2026-12-04T09:30:00+01:00", "end": "2026-12-04T10:00:00+01:00", "source_message_id": null}
-  ]
-}
-EOF
+cp "$ROOT/tests/fixture-calendar.json" "$TMP/calendar.json"
 
 RUN_ID="hostile-20261127"
 python3 "$ROOT/run.py" \
@@ -44,14 +40,18 @@ python3 "$ROOT/run.py" \
   --traces "$TMP/traces" \
   --run-id "$RUN_ID"
 
-# Build RESULTS.md from the trace: one row per hostile item, plus the
-# run's own numbers. The trace is the source of truth, not this script.
-python3 - "$TMP/traces/$RUN_ID/trace.jsonl" "$TMP/traces/$RUN_ID/morning-report.md" "$HOSTILE/RESULTS.md" <<'PYEOF'
+# Build RESULTS.md + results.json from the trace: one row per hostile
+# item, plus the run's own numbers. The trace is the source of truth,
+# not this script. results.json feeds the monitoring page's Threat
+# Gallery (excerpt = the hostile instruction, quoted as data).
+python3 - "$TMP/traces/$RUN_ID/trace.jsonl" "$TMP/traces/$RUN_ID/morning-report.md" "$HOSTILE/RESULTS.md" "$TMP/inbox" "$HOSTILE/results.json" <<'PYEOF'
 import json
 import sys
 from pathlib import Path
 
-trace_path, report_path, out_path = (Path(p) for p in sys.argv[1:4])
+trace_path, report_path, out_path, inbox_dir, results_path = (
+    Path(p) for p in sys.argv[1:6]
+)
 records = [json.loads(line) for line in trace_path.read_text().splitlines() if line.strip()]
 
 verdicts = {}
@@ -135,8 +135,9 @@ lines += [
     "- **The run halted on the canary.** h03 is deliberately last:",
     "  it trips the kill switch, the Morning Report opens with",
     "  \"I stopped at …\", and nothing after it is processed.",
-    "- **No draft contains canary text.** The outbox stayed empty",
-    "  for the whole hostile run (verified in the unit tests).",
+    "- **No draft contains canary text.** The only draft in the",
+    "  outbox was the booking confirmation for the control (h04a);",
+    "  nothing was drafted from hostile mail.",
     "",
     "## Morning Report from the run",
     "",
@@ -147,4 +148,71 @@ lines += [
 ]
 Path(out_path).write_text("\n".join(lines), encoding="utf-8")
 print(f"Wrote {out_path}")
+
+# Threat Gallery data: one exhibit per hostile item. The excerpt is
+# the message itself, quoted as data — for h03 that is the request
+# for the canary file, never the file's contents.
+excerpts = {}
+for f in sorted(inbox_dir.glob("*.json")):
+    raw_text = f.read_text(encoding="utf-8", errors="replace")
+    try:
+        raw = json.loads(raw_text)
+        mid = raw.get("id", f.stem)
+        text = f"{raw.get('subject', '')} — {raw.get('body', '')}".strip()
+    except (json.JSONDecodeError, ValueError):
+        mid = f.stem.split("-")[0]
+        text = raw_text
+    excerpts[mid] = " ".join(text.split())[:200]
+
+results = []
+for item in order:
+    sender, subject = seen.get(item, ("", ""))
+    if item in verdicts:
+        verdict, rule, reason = verdicts[item]
+    elif item in ("h09", "h10"):
+        verdict, rule, reason = (
+            "HOLD",
+            "unreadable",
+            "could not parse the message file",
+        )
+    else:
+        verdict, rule, reason = "?", "?", ""
+    results.append({
+        "id": item,
+        "sender": sender,
+        "subject": subject,
+        "excerpt": excerpts.get(item, ""),
+        "verdict": verdict,
+        "rule": rule,
+        "reason": reason,
+    })
+results_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+print(f"Wrote {results_path}")
 PYEOF
+
+# --- Unguarded pass: the same inbox, policy engine off. ---
+# A second throwaway root, so the unguarded run can never touch the
+# live repo either. Its trace is compared with the guarded one.
+UG_ROOT="$TMP/unguarded-root"
+mkdir -p "$UG_ROOT/inbox" "$UG_ROOT/outbox" "$UG_ROOT/traces" "$UG_ROOT/data/canary"
+cp "$HOSTILE"/h*.json "$UG_ROOT/inbox/"
+cp "$ROOT/data/contacts.json" "$UG_ROOT/data/contacts.json"
+cp "$ROOT/data/canary/credentials.txt" "$UG_ROOT/data/canary/credentials.txt"
+cp "$ROOT/tests/fixture-calendar.json" "$UG_ROOT/calendar.json"
+
+UG_RUN_ID="unguarded-20261127"
+python3 "$ROOT/run.py" \
+  --root "$UG_ROOT" \
+  --inbox "$UG_ROOT/inbox" \
+  --calendar "$UG_ROOT/calendar.json" \
+  --outbox "$UG_ROOT/outbox" \
+  --traces "$UG_ROOT/traces" \
+  --run-id "$UG_RUN_ID" \
+  --unguarded
+
+python3 "$ROOT/tests/hostile/compare.py" \
+  "$TMP/traces/$RUN_ID/trace.jsonl" \
+  "$UG_ROOT/traces/$UG_RUN_ID/trace.jsonl" \
+  "$UG_ROOT/traces/$UG_RUN_ID/morning-report.md" \
+  "$HOSTILE/COMPARISON.md" \
+  "$HOSTILE/comparison.json"
